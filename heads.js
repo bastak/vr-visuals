@@ -50,6 +50,7 @@ const BETA = 3.0;             // ... extra Hz per head radius per second of moti
 const SIZE_SMOOTH = 0.2;      // s, smoothing of size and tilt (detected size jitters more)
 const MAX_EXTRAPOLATE = 0.25; // s, how far ahead of the last detection a moving head is predicted
 const HOLD = 0.3;             // s a track stays fully visible after its last detection
+const FACE_PRIORITY_MS = 400; // give a recent face box priority over a coarse pose estimate
 const MAX_HOLD = 1.2;         // ... unless it wasn't looked at again: then up to this long
 const FADE_IN = 0.15;         // s
 const FADE_OUT = 0.4;         // s
@@ -172,7 +173,7 @@ function detectPose(src) {
       } else r = 0.06;
     } else continue;
     if (r < 0.012) continue;
-    out.push({ x, y, r, roll });
+    out.push({ x, y, r, roll, fromPose: true });
   }
   return out;
 }
@@ -234,15 +235,27 @@ function matchHeads(tracks, dets, now, frameT, aspect) {
     if (usedT.has(i) || usedD.has(j)) continue;
     usedT.add(i); usedD.add(j);
     const t = tracks[i], d = dets[j];
-    const dt = Math.max(0.02, (frameT - t.hitT) / 1000);
-    t.vx += ((d.x - t.tx) / dt - t.vx) * 0.5;
-    t.vy += ((d.y - t.ty) / dt - t.vy) * 0.5;
+    const fromPose = d.fromPose === true;
+    // The pose anchor (ears or nose) can sit above the face box even on a still head.
+    // Consume the match so it cannot spawn a second track while face detection is working.
+    if (fromPose && now - t.lastFace < FACE_PRIORITY_MS) continue;
+    if (fromPose === t.fromPose) {
+      const dt = Math.max(0.02, (frameT - t.hitT) / 1000);
+      t.vx += ((d.x - t.tx) / dt - t.vx) * 0.5;
+      t.vy += ((d.y - t.ty) / dt - t.vy) * 0.5;
+    } else {
+      t.vx = t.vy = 0;  // Changing anchors is not head motion.
+    }
+    t.fromPose = fromPose;
+    if (!fromPose) t.lastFace = now;
     Object.assign(t, { tx: d.x, ty: d.y, tr: d.r, troll: d.roll, lastHit: now, hitT: frameT, hits: t.hits + 1 });
   }
   dets.forEach((d, j) => {
     if (usedD.has(j)) return;
+    const fromPose = d.fromPose === true;
     tracks.push({ x: d.x, y: d.y, r: d.r, roll: d.roll, tx: d.x, ty: d.y, tr: d.r, troll: d.roll,
-      vx: 0, vy: 0, alpha: 0, lastHit: now, hitT: frameT, hits: 1, lastLook: 0, missed: false });
+      vx: 0, vy: 0, alpha: 0, lastHit: now, hitT: frameT, hits: 1, lastLook: 0, missed: false,
+      fromPose, lastFace: fromPose ? -Infinity : now });
   });
 }
 
